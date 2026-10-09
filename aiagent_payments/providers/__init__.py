@@ -32,6 +32,9 @@ except ImportError:
 # Crypto provider is imported conditionally due to web3 circular import issues
 CryptoProvider = None
 
+# Nano provider is imported lazily; it depends only on `requests`.
+NanoProvider = None
+
 # Provider registry
 PROVIDERS: Dict[str, Type[PaymentProvider]] = {}
 
@@ -54,6 +57,17 @@ if "crypto" in ENABLED_PROVIDERS:
     except ImportError as e:
         logger.warning(f"CryptoProvider not available: {e}")
         CryptoProvider = None
+
+# Add nano provider to registry when enabled
+if "nano" in ENABLED_PROVIDERS:
+    try:
+        from .nano import NanoProvider as NanoProviderClass
+
+        NanoProvider = NanoProviderClass
+        PROVIDERS["nano"] = NanoProvider
+    except ImportError as e:
+        logger.warning(f"NanoProvider not available: {e}")
+        NanoProvider = None
 
 
 # Crypto provider is added dynamically when needed
@@ -83,6 +97,24 @@ def _get_crypto_provider():
     return CryptoProvider
 
 
+def _get_nano_provider():
+    """
+    Get NanoProvider class, importing it only when needed.
+
+    Returns:
+        The NanoProvider class
+
+    Raises:
+        ValueError: If import fails
+    """
+    global NanoProvider
+    if NanoProvider is None:
+        from .nano import NanoProvider as NanoProviderClass
+
+        NanoProvider = NanoProviderClass
+    return NanoProvider
+
+
 def _validate_provider_availability(provider_type: str) -> None:
     """
     Validate that an enabled provider is actually available.
@@ -104,6 +136,12 @@ def _validate_provider_availability(provider_type: str) -> None:
     elif provider_type == "crypto":
         try:
             _get_crypto_provider()
+            provider_available = True
+        except ValueError:
+            provider_available = False
+    elif provider_type == "nano":
+        try:
+            _get_nano_provider()
             provider_available = True
         except ValueError:
             provider_available = False
@@ -152,6 +190,23 @@ def _validate_crypto_config(
     if max_gas_price_gwei is not None:
         if not isinstance(max_gas_price_gwei, (int, float)) or max_gas_price_gwei <= 0:
             raise ValueError("max_gas_price_gwei must be a positive number if provided")
+
+
+def _validate_nano_config(wallet_address: str) -> None:
+    """
+    Validate NanoProvider configuration parameters.
+
+    Args:
+        wallet_address: The Nano address to validate
+
+    Raises:
+        ValueError: If the wallet address is invalid
+    """
+    if not wallet_address or not isinstance(wallet_address, str):
+        raise ValueError("wallet_address is required for NanoProvider and must be a non-empty string")
+
+    if not wallet_address.startswith("nano_"):
+        raise ValueError("wallet_address must be a valid Nano address starting with 'nano_'")
 
 
 def _validate_stripe_config(api_key: str) -> None:
@@ -216,12 +271,16 @@ if "stripe" in ENABLED_PROVIDERS:
     __all__.append("StripeProvider")
 if "paypal" in ENABLED_PROVIDERS:
     __all__.append("PayPalProvider")
+if "nano" in ENABLED_PROVIDERS:
+    __all__.append("NanoProvider")
 
 globals_ = globals()
 if "mock" not in ENABLED_PROVIDERS and "MockProvider" in globals_:
     del globals_["MockProvider"]
 if "crypto" not in ENABLED_PROVIDERS and "CryptoProvider" in globals_:
     del globals_["CryptoProvider"]
+if "nano" not in ENABLED_PROVIDERS and "NanoProvider" in globals_:
+    del globals_["NanoProvider"]
 if "stripe" not in ENABLED_PROVIDERS and "StripeProvider" in globals_:
     del globals_["StripeProvider"]
 if "paypal" not in ENABLED_PROVIDERS and "PayPalProvider" in globals_:
@@ -280,6 +339,23 @@ def create_payment_provider(provider_type: str, **kwargs) -> PaymentProvider:
             network=network,
             confirmations_required=confirmations_required,
             max_gas_price_gwei=max_gas_price_gwei,
+            storage=storage,
+        )
+
+    elif provider_type == "nano":
+        nano_provider_class = _get_nano_provider()
+        wallet_address = kwargs.get("wallet_address")
+        rpc_url = kwargs.get("rpc_url")
+        confirmations = kwargs.get("confirmations", 1)
+        storage = kwargs.get("storage")
+
+        _validate_nano_config(wallet_address)
+
+        logger.info("Creating NanoProvider for XNO")
+        return nano_provider_class(
+            wallet_address=wallet_address,  # type: ignore - validated by _validate_nano_config
+            rpc_url=rpc_url,
+            confirmations=confirmations,
             storage=storage,
         )
 

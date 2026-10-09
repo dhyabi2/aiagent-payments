@@ -12,11 +12,11 @@ logger = logging.getLogger(__name__)
 
 # Default configuration values
 DEFAULT_ENABLED_STORAGE = "memory,file,database"
-DEFAULT_ENABLED_PROVIDERS = "mock,crypto,stripe,paypal"
+DEFAULT_ENABLED_PROVIDERS = "mock,crypto,nano,stripe,paypal"
 
 # Valid storage backends and payment providers
 VALID_STORAGE_BACKENDS = {"memory", "file", "database"}
-VALID_PAYMENT_PROVIDERS = {"mock", "crypto", "stripe", "paypal"}
+VALID_PAYMENT_PROVIDERS = {"mock", "crypto", "nano", "stripe", "paypal"}
 
 # Supported currencies for validation
 SUPPORTED_CURRENCIES = {
@@ -52,6 +52,8 @@ SUPPORTED_CURRENCIES = {
     "LTC",
     "BCH",
     "XRP",
+    # Nano (for nano provider)
+    "XNO",
 }
 
 # Minimum amounts for currencies (in their respective units)
@@ -88,6 +90,8 @@ MINIMUM_AMOUNTS = {
     "LTC": 0.001,
     "BCH": 0.001,
     "XRP": 1,
+    # Nano (minimum amount in XNO)
+    "XNO": 0.000001,
 }
 
 # Configuration limits
