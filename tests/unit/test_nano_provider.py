@@ -33,8 +33,8 @@ from aiagent_payments.providers.nano import (
 )
 from aiagent_payments.storage import MemoryStorage
 
-# A structurally-valid Nano address (public test address shape).
-TEST_ADDRESS = "nano_1q9r4qzr6kf9essenrnz4qtzyuuh8eixxo74hnr3r8tedbamt6gpp77u5qubb"
+# A valid Nano address (correct length and checksum): the genesis account.
+TEST_ADDRESS = "nano_3t6k35gi95xu6tergt6p69ck76ogmitsa8mnijtpxm9fkcm736xtoncuohr3"
 # 64-hex placeholder block hash.
 TEST_BLOCK = "a" * 64
 
