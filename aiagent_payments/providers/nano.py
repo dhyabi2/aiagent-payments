@@ -24,6 +24,7 @@ import logging
 import threading
 import uuid
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation, localcontext
 from typing import Any, Dict, Optional
 
 import requests
@@ -89,8 +90,47 @@ def account_from_link(link_hex: str) -> str:
 
 
 def xno_from_raw(raw) -> float:
-    """Convert a Nano raw amount string/int to an XNO float."""
+    """Convert a Nano raw amount string/int to an XNO float (display only).
+
+    A float keeps about 16 significant digits, so never compare or store this
+    value; compare raw integers (see ``xno_to_raw``).
+    """
     return float(raw) / RAW_PER_XNO
+
+
+def xno_to_raw(amount) -> int:
+    """Convert an XNO amount (int, float, str or Decimal) to exact raw.
+
+    The amount goes through its decimal text (``str(1.1)`` is ``"1.1"``), not
+    through ``amount * 10**30`` in binary floating point, which turns 1.1 XNO
+    into 1100000000000000134463078006784 raw. A Decimal context with room for
+    the full 39-digit raw range is used, because the default 28-digit context
+    would round amounts such as 1.234567890123456789012345678901 XNO.
+    Amounts finer than 1 raw are refused rather than rounded.
+    """
+    if isinstance(amount, bool):
+        raise ValidationError("Nano amount must be a number", field="amount", value=amount)
+    try:
+        value = Decimal(str(amount).strip())
+    except (InvalidOperation, ValueError) as e:
+        raise ValidationError(f"Invalid Nano amount: {amount!r}", field="amount", value=amount) from e
+    if not value.is_finite() or value < 0:
+        raise ValidationError(f"Invalid Nano amount: {amount!r}", field="amount", value=amount)
+    with localcontext() as ctx:
+        ctx.prec = 80
+        raw = value * RAW_PER_XNO
+        if raw != raw.to_integral_value():
+            raise ValidationError(
+                f"Nano amount {amount!r} is finer than 1 raw (10^-30 XNO)", field="amount", value=amount
+            )
+        return int(raw)
+
+
+def raw_to_xno_str(raw) -> str:
+    """Exact decimal XNO text for a raw amount (no float), e.g. 10**30 -> "1"."""
+    whole, frac = divmod(int(raw), RAW_PER_XNO)
+    text = str(frac).rjust(30, "0").rstrip("0")
+    return f"{whole}.{text}" if text else str(whole)
 
 
 class NanoProvider(PaymentProvider):
@@ -306,8 +346,8 @@ class NanoProvider(PaymentProvider):
         return actual_raw == expected_raw
 
     def _expected_raw(self, amount: float) -> int:
-        """Convert an XNO float amount to raw, with tolerance for float noise."""
-        return int(round(amount * RAW_PER_XNO))
+        """Convert an XNO amount to the exact raw a payer sends (see ``xno_to_raw``)."""
+        return xno_to_raw(amount)
 
     def _save_with(self, transaction: PaymentTransaction) -> PaymentTransaction:
         self.storage.save_transaction(transaction)
@@ -472,7 +512,7 @@ class NanoProvider(PaymentProvider):
             "session_id": session_id,
             "checkout_url": success_url,
             "payee_address": self.wallet_address,
-            "amount": str(float(price)),
+            "amount": raw_to_xno_str(xno_to_raw(price)),
             "currency": "XNO",
         }
 

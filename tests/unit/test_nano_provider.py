@@ -11,6 +11,7 @@ Version: 0.0.1b1
 
 import os
 from datetime import datetime, timezone
+from decimal import Decimal
 from unittest.mock import patch
 
 import pytest
@@ -26,7 +27,9 @@ from aiagent_payments.providers.nano import (
     RAW_PER_XNO,
     NanoProvider,
     account_from_link,
+    raw_to_xno_str,
     xno_from_raw,
+    xno_to_raw,
 )
 from aiagent_payments.storage import MemoryStorage
 
@@ -57,6 +60,40 @@ def test_xno_from_raw():
     assert xno_from_raw(str(RAW_PER_XNO)) == 1.0
     assert xno_from_raw(5 * RAW_PER_XNO) == 5.0
     assert xno_from_raw(0) == 0.0
+
+
+def test_xno_to_raw_is_exact():
+    # 1.1 * 10**30 in binary floating point is 1100000000000000134463078006784.
+    assert xno_to_raw(1.1) == 11 * 10**29
+    assert xno_to_raw(0.3) == 3 * 10**29
+    assert xno_to_raw("0.000001") == 10**24
+    # A raw amount far above 2**53 survives both directions unchanged.
+    raw = 1234567890123456789012345678901
+    assert raw > 2**53
+    assert xno_to_raw(Decimal("1.234567890123456789012345678901")) == raw
+    assert xno_to_raw(raw_to_xno_str(raw)) == raw
+    assert raw_to_xno_str(raw) == "1.234567890123456789012345678901"
+    assert raw_to_xno_str(RAW_PER_XNO) == "1"
+    with pytest.raises(ValidationError):
+        xno_to_raw("0.0000000000000000000000000000001")
+    with pytest.raises(ValidationError):
+        xno_to_raw("abc")
+
+
+def test_float_price_matches_exact_send(provider):
+    """A 1.1 XNO payment of exactly 11 * 10**29 raw is accepted."""
+    tx = provider.process_payment(
+        user_id="u1", amount=1.1, currency="XNO", metadata={"block_hash": TEST_BLOCK}
+    )
+    assert tx.metadata["expected_raw"] == 11 * 10**29
+    info = {
+        "confirmed": "true",
+        "subtype": "send",
+        "amount": str(11 * 10**29),
+        "contents": {"link_as_account": TEST_ADDRESS},
+    }
+    with patch.object(provider, "_block_info", return_value=info):
+        assert provider.verify_payment(tx.id) is True
 
 
 def test_account_from_link_against_real_mainnet_block():
@@ -123,7 +160,7 @@ def test_process_and_verify_confirmed_send(provider):
     )
     assert tx.status == "pending"
     assert tx.payment_method == "nano"
-    assert tx.metadata["expected_raw"] == int(2.0 * RAW_PER_XNO)
+    assert tx.metadata["expected_raw"] == 2 * RAW_PER_XNO
 
     # A confirmed send to the merchant's address with the exact raw amount.
     # Mirrors the real nano block_info shape: destination lives in
@@ -131,7 +168,7 @@ def test_process_and_verify_confirmed_send(provider):
     info = {
         "confirmed": "true",
         "subtype": "send",
-        "amount": str(int(2.0 * RAW_PER_XNO)),
+        "amount": str(2 * RAW_PER_XNO),
         "contents": {"link_as_account": TEST_ADDRESS},
     }
     with patch.object(provider, "_block_info", return_value=info) as bio:
