@@ -42,8 +42,8 @@ logger = logging.getLogger(__name__)
 
 # Public Nano RPC endpoints (no API key required). Chosen for reachability and
 # load-balancing; a self-hosted node can be passed as rpc_url instead.
-DEFAULT_RPC = "https://rpc.nano.to"
-FALLBACK_RPCS = ["https://proxy.powernode.cc/proxy", "https://rpc.nano.to"]
+DEFAULT_RPC = "https://rainstorm.city/api"
+FALLBACK_RPCS = ["https://nanoslo.0x.no/proxy", "https://node.somenano.com/proxy"]
 
 # Nano amount precision: 1 XNO = 10^30 raw. Raw is the smallest unit.
 RAW_PER_XNO = 10**30
@@ -140,7 +140,7 @@ class NanoProvider(PaymentProvider):
     **Configuration:**
     - wallet_address: your Nano address (starts with ``nano_``) that receives
       payments (required)
-    - rpc_url: public Nano RPC endpoint (default: https://rpc.nano.to)
+    - rpc_url: public Nano RPC endpoint (default: https://rainstorm.city/api)
     - confirmations: number of confirmations to require (default 1)
 
     **Payment flow:**

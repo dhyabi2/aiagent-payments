@@ -99,7 +99,7 @@ def test_float_price_matches_exact_send(provider):
 def test_account_from_link_against_real_mainnet_block():
     # Grounded against a real confirmed Nano mainnet send: the block whose link
     # (hex destination public key) decodes to this account, cross-checked via
-    # the public RPC (rpc.nano.to) on 2026-09-23.
+    # a public Nano node RPC on 2026-09-23.
     link_hex = "37F95DA768CC0490F64EFC28CDD486407201EF230E9D266350D297DECB1AC520"
     expected = "nano_1fzsdpmpjm16k5u6xz3asqcaei5k19qk85nx6sjo3nnquu7jojb1qquato87"
     assert account_from_link(link_hex) == expected
