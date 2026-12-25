@@ -281,3 +281,41 @@ def test_factory_creates_nano_provider():
     os.environ["AIAgentPayments_EnabledProviders"] = "mock,nano"
     prov = create_payment_provider("nano", wallet_address=TEST_ADDRESS, confirmations=1)
     assert type(prov).__name__ == "NanoProvider"
+
+
+def _confirmed_send(raw):
+    return {
+        "confirmed": "true",
+        "subtype": "send",
+        "amount": str(raw),
+        "contents": {"link_as_account": TEST_ADDRESS},
+    }
+
+
+def test_one_block_hash_cannot_back_two_transactions(provider):
+    first = provider.process_payment(user_id="u1", amount=1.0, currency="XNO", metadata={"block_hash": TEST_BLOCK})
+    # The hash of a send block is public: neither the same buyer nor anyone else may reuse it.
+    for user in ("u1", "u2"):
+        with pytest.raises(ValidationError, match="already recorded"):
+            provider.process_payment(user_id=user, amount=1.0, currency="XNO", metadata={"block_hash": TEST_BLOCK.upper()})
+    assert [tx.id for tx in provider.storage.list_transactions()] == [first.id]
+
+
+def test_failed_transaction_releases_its_block_hash(provider):
+    first = provider.process_payment(user_id="u1", amount=1.0, currency="XNO", metadata={"block_hash": TEST_BLOCK})
+    first.status = "failed"
+    provider.storage.update_transaction(first)
+    second = provider.process_payment(user_id="u1", amount=1.0, currency="XNO", metadata={"block_hash": TEST_BLOCK})
+    assert second.status == "pending"
+
+
+def test_a_settled_block_does_not_settle_a_second_stored_transaction(provider):
+    first = provider.process_payment(user_id="u1", amount=1.0, currency="XNO", metadata={"block_hash": TEST_BLOCK})
+    # A second row for the same block that reached storage without process_payment
+    # (written before this check existed, or by another process).
+    twin = first.__class__(**{**first.__dict__, "id": "twin", "user_id": "u2", "metadata": dict(first.metadata)})
+    provider.storage.save_transaction(twin)
+    with patch.object(provider, "_block_info", return_value=_confirmed_send(RAW_PER_XNO)):
+        assert provider.verify_payment(first.id) is True
+        assert provider.verify_payment("twin") is False
+    assert provider.storage.get_transaction("twin").status == "pending"

@@ -185,6 +185,7 @@ class NanoProvider(PaymentProvider):
 
         self.transactions: dict[str, PaymentTransaction] = {}
         self.transactions_lock = threading.Lock()
+        self._record_lock = threading.Lock()
 
         super().__init__("NanoProvider")
 
@@ -349,6 +350,25 @@ class NanoProvider(PaymentProvider):
         """Convert an XNO amount to the exact raw a payer sends (see ``xno_to_raw``)."""
         return xno_to_raw(amount)
 
+    def _block_hash_holder(self, block_hash: str, exclude_id: Optional[str] = None, statuses=None) -> Optional[str]:
+        """Id of another Nano transaction that already carries ``block_hash``, or None.
+
+        A send block's hash is public once it is on the ledger, so without this
+        check one confirmed payment could settle any number of transactions for
+        the same amount (the buyer's own, or anyone's who copies the hash).
+        Failed and cancelled transactions do not hold their block hash.
+        """
+        for tx in self.storage.list_transactions():
+            if tx.id == exclude_id or getattr(tx, "payment_method", None) != "nano":
+                continue
+            if statuses is not None and tx.status not in statuses:
+                continue
+            if tx.status in ("failed", "cancelled"):
+                continue
+            if str((tx.metadata or {}).get("block_hash", "")).lower() == block_hash:
+                return tx.id
+        return None
+
     def _save_with(self, transaction: PaymentTransaction) -> PaymentTransaction:
         self.storage.save_transaction(transaction)
         saved = self.storage.get_transaction(transaction.id)
@@ -412,10 +432,18 @@ class NanoProvider(PaymentProvider):
             },
         )
 
-        try:
-            return self._save_with(transaction)
-        except Exception as e:
-            raise PaymentFailed(f"Payment processing failed: {e}", provider_error="nano")
+        with self._record_lock:
+            holder = self._block_hash_holder(block_hash)
+            if holder:
+                raise ValidationError(
+                    f"block_hash is already recorded for transaction {holder}; one send block pays one transaction",
+                    field="block_hash",
+                    value=block_hash,
+                )
+            try:
+                return self._save_with(transaction)
+            except Exception as e:
+                raise PaymentFailed(f"Payment processing failed: {e}", provider_error="nano")
 
     def verify_payment(self, transaction_id: str) -> bool:
         """
@@ -456,6 +484,12 @@ class NanoProvider(PaymentProvider):
             raise e
 
         if self._is_send_confirmed(info, expected_raw, self.wallet_address):
+            # Storage filled before this check existed, or by another process, may hold
+            # a second transaction for the same block: only one of them is ever paid.
+            settled = self._block_hash_holder(str(block_hash).lower(), exclude_id=transaction_id, statuses=("completed",))
+            if settled:
+                logger.warning("Nano block %s already settled transaction %s", block_hash, settled)
+                return False
             transaction.status = "completed"
             transaction.completed_at = datetime.now(timezone.utc)
             transaction.metadata.update(
