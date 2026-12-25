@@ -350,27 +350,29 @@ class NanoProvider(PaymentProvider):
         """Convert an XNO amount to the exact raw a payer sends (see ``xno_to_raw``)."""
         return xno_to_raw(amount)
 
-    def _block_hash_holder(self, block_hash: str, exclude_id: Optional[str] = None, statuses=None) -> Optional[str]:
-        """Id of another Nano transaction that already carries ``block_hash``, or None.
+    def _settled_by(self, block_hash: str, exclude_id: Optional[str] = None) -> Optional[str]:
+        """Id of a COMPLETED Nano transaction that was settled by ``block_hash``, or None.
 
         A send block's hash is public once it is on the ledger, so without this
-        check one confirmed payment could settle any number of transactions for
-        the same amount (the buyer's own, or anyone's who copies the hash).
-        Failed and cancelled transactions do not hold their block hash.
+        check one confirmed payment could complete any number of transactions
+        for the same amount (the buyer's own, or anyone's who copies the hash).
+        Only a completed transaction holds its block: a pending one may be
+        recorded again (a retry, or a wrong amount corrected), so a stranger who
+        copies the hash into a pending row cannot lock the real payer out.
         """
-        for tx in self.storage.list_transactions():
+        for tx in self.storage.list_transactions(status="completed"):
             if tx.id == exclude_id or getattr(tx, "payment_method", None) != "nano":
-                continue
-            if statuses is not None and tx.status not in statuses:
-                continue
-            if tx.status in ("failed", "cancelled"):
                 continue
             if str((tx.metadata or {}).get("block_hash", "")).lower() == block_hash:
                 return tx.id
         return None
 
-    def _save_with(self, transaction: PaymentTransaction) -> PaymentTransaction:
-        self.storage.save_transaction(transaction)
+    def _save_with(self, transaction: PaymentTransaction, update: bool = False) -> PaymentTransaction:
+        # An existing row is updated: DatabaseStorage.save_transaction INSERTs and refuses a known id.
+        if update and hasattr(self.storage, "update_transaction"):
+            self.storage.update_transaction(transaction)
+        else:
+            self.storage.save_transaction(transaction)
         saved = self.storage.get_transaction(transaction.id)
         if not saved:
             raise ProviderError(f"Failed to persist transaction {transaction.id}", provider="nano")
@@ -433,10 +435,10 @@ class NanoProvider(PaymentProvider):
         )
 
         with self._record_lock:
-            holder = self._block_hash_holder(block_hash)
+            holder = self._settled_by(block_hash)
             if holder:
                 raise ValidationError(
-                    f"block_hash is already recorded for transaction {holder}; one send block pays one transaction",
+                    f"block_hash already settled transaction {holder}; one send block pays one transaction",
                     field="block_hash",
                     value=block_hash,
                 )
@@ -484,22 +486,27 @@ class NanoProvider(PaymentProvider):
             raise e
 
         if self._is_send_confirmed(info, expected_raw, self.wallet_address):
-            # Storage filled before this check existed, or by another process, may hold
-            # a second transaction for the same block: only one of them is ever paid.
-            settled = self._block_hash_holder(str(block_hash).lower(), exclude_id=transaction_id, statuses=("completed",))
-            if settled:
-                logger.warning("Nano block %s already settled transaction %s", block_hash, settled)
-                return False
-            transaction.status = "completed"
-            transaction.completed_at = datetime.now(timezone.utc)
-            transaction.metadata.update(
-                {
-                    "verified_at": datetime.now(timezone.utc).isoformat(),
-                    "confirmed": True,
-                    "actual_raw": info.get("amount"),
-                }
-            )
-            self._save_with(transaction)
+            # Check and complete under one lock, so two pending transactions for the
+            # same block cannot both settle (the lock covers this process; storage
+            # shared by several processes needs its own unique constraint).
+            with self._record_lock:
+                current = self.storage.get_transaction(transaction_id) or transaction
+                if current.status == "completed":
+                    return True
+                settled = self._settled_by(str(block_hash).lower(), exclude_id=transaction_id)
+                if settled:
+                    logger.warning("Nano block %s already settled transaction %s", block_hash, settled)
+                    return False
+                current.status = "completed"
+                current.completed_at = datetime.now(timezone.utc)
+                current.metadata.update(
+                    {
+                        "verified_at": datetime.now(timezone.utc).isoformat(),
+                        "confirmed": True,
+                        "actual_raw": info.get("amount"),
+                    }
+                )
+                self._save_with(current, update=True)
             logger.info("Nano payment confirmed: %s", transaction_id)
             return True
 
